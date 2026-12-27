@@ -10,6 +10,8 @@ export interface ScannerOptions {
   onResult: (text: string, format: string) => void;
   onError?: (err: string) => void;
   formats?: string[];
+  /** Keep the camera on and report each box as it comes into view. */
+  continuous?: boolean;
 }
 
 export class BarcodeScanner {
@@ -24,10 +26,13 @@ export class BarcodeScanner {
   private onError?: (err: string) => void;
   private lastResult = "";
   private frameCount = 0;
+  private continuous = false;
+  private lastSeen = 0;
 
   constructor(opts: ScannerOptions) {
     this.onResult = opts.onResult;
     this.onError = opts.onError;
+    this.continuous = !!opts.continuous;
   }
 
   async start(container: HTMLElement): Promise<void> {
@@ -54,7 +59,7 @@ export class BarcodeScanner {
 
     try {
       // Request camera with high resolution for better barcode detection
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: "environment",
           width: { ideal: 1920 },
@@ -62,6 +67,9 @@ export class BarcodeScanner {
         },
         audio: false,
       });
+      // Closed while the permission prompt was open
+      if (!this.scanning || !this.video) { stream.getTracks().forEach((t) => t.stop()); return; }
+      this.stream = stream;
       this.video.srcObject = this.stream;
       await this.video.play();
 
@@ -104,8 +112,12 @@ export class BarcodeScanner {
           const result = results[0];
           const text = result.text;
 
-          // Avoid duplicate consecutive reads
-          if (text && text !== this.lastResult) {
+          if (this.continuous) {
+            // The same code counts again only after the box has left the view
+            const isNew = text !== this.lastResult || Date.now() - this.lastSeen > 1500;
+            this.lastSeen = Date.now();
+            if (text && isNew && this.scanning) { this.lastResult = text; this.onResult(text, result.format); }
+          } else if (text && text !== this.lastResult) {
             this.lastResult = text;
             this.scanning = false;
             this.onResult(text, result.format);

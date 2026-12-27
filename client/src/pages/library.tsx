@@ -98,7 +98,7 @@ export default function LibraryPage() {
           </div>
           <div>
             <h2 className="text-xl font-bold tracking-tight" data-testid="text-library-title">Library</h2>
-            <p className="text-[13px] text-muted-foreground">Neodent Implant Catalog</p>
+            <p className="text-[15px] text-muted-foreground">Neodent sizes and REF numbers</p>
           </div>
         </div>
       </div>
@@ -106,19 +106,19 @@ export default function LibraryPage() {
       <div className="px-4 space-y-4">
         {/* Search */}
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
             data-testid="input-library-search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by model, REF, size…"
-            className="pl-9 h-10 rounded-xl text-[13px] bg-muted/40 border-border/50 focus-visible:ring-1"
+            className="pl-9 h-10 rounded-xl text-[15px] bg-muted/40 border-border/50 focus-visible:ring-1"
           />
         </div>
 
         {/* Line filter chips */}
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-2">Line</p>
+          <p className="text-[13px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Line</p>
           <div className="flex gap-2 flex-wrap">
             {ALL_LINES.map(line => {
               const isActive = selectedLine === line;
@@ -128,7 +128,7 @@ export default function LibraryPage() {
                   key={line}
                   data-testid={`filter-line-${line.replace(/\s+/g, "-").toLowerCase()}`}
                   onClick={() => handleLineSelect(line)}
-                  className={`px-3 py-1.5 rounded-full text-[12px] font-medium border transition-all duration-150 ${
+                  className={`px-3 py-1.5 rounded-full text-[14px] font-medium border transition-all duration-150 ${
                     isActive
                       ? colors
                         ? `${colors.pill} border`
@@ -149,14 +149,14 @@ export default function LibraryPage() {
         {/* Body sub-filter — only show when a line is selected and has multiple bodies */}
         {selectedLine !== "All" && availableBodies.length > 1 && (
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-2">Body</p>
+            <p className="text-[13px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Body</p>
             <div className="flex gap-2 flex-wrap">
               {availableBodies.map(body => (
                 <button
                   key={body}
                   data-testid={`filter-body-${body.replace(/\s+/g, "-").toLowerCase()}`}
                   onClick={() => handleBodySelect(body)}
-                  className={`px-3 py-1.5 rounded-full text-[12px] font-medium border transition-all duration-150 ${
+                  className={`px-3 py-1.5 rounded-full text-[14px] font-medium border transition-all duration-150 ${
                     selectedBody === body
                       ? "bg-primary/10 text-primary border-primary/20"
                       : "bg-muted/50 text-muted-foreground border-border/50 hover:bg-muted"
@@ -172,20 +172,20 @@ export default function LibraryPage() {
         {/* Diameter sub-filter */}
         {availableDiameters.length > 2 && (
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-2">Diameter (mm)</p>
+            <p className="text-[13px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Diameter or gingival height (mm)</p>
             <div className="flex gap-2 flex-wrap">
               {availableDiameters.map(d => (
                 <button
                   key={d}
                   data-testid={`filter-diameter-${d}`}
                   onClick={() => setSelectedDiameter(d)}
-                  className={`px-3 py-1.5 rounded-full text-[12px] font-medium border transition-all duration-150 ${
+                  className={`px-3 py-1.5 rounded-full text-[14px] font-medium border transition-all duration-150 ${
                     selectedDiameter === d
                       ? "bg-primary/10 text-primary border-primary/20"
                       : "bg-muted/50 text-muted-foreground border-border/50 hover:bg-muted"
                   }`}
                 >
-                  {d === "All" ? "All" : `Ø${d}`}
+                  {d}
                 </button>
               ))}
             </div>
@@ -194,8 +194,8 @@ export default function LibraryPage() {
 
         {/* Result count */}
         <div className="flex items-center justify-between">
-          <p className="text-[12px] text-muted-foreground/70 font-medium" data-testid="text-library-count">
-            {isLoading ? "Loading…" : `${filtered.length} implant${filtered.length !== 1 ? "s" : ""}`}
+          <p className="text-[14px] text-muted-foreground font-medium" data-testid="text-library-count">
+            {isLoading ? "Loading…" : `${filtered.length} product${filtered.length !== 1 ? "s" : ""}`}
           </p>
         </div>
 
@@ -207,8 +207,8 @@ export default function LibraryPage() {
         ) : grouped.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border/60 p-10 text-center mt-4">
             <BookOpen className="w-8 h-8 text-muted-foreground/30 mx-auto mb-3" />
-            <p className="text-sm font-medium text-muted-foreground">No implants found</p>
-            <p className="text-xs text-muted-foreground/60 mt-1">Try adjusting your filters or search</p>
+            <p className="text-sm font-medium text-muted-foreground">No products found</p>
+            <p className="text-[13px] text-muted-foreground mt-1">Try adjusting your filters or search</p>
           </div>
         ) : (
           <div className="space-y-5 pb-4">
@@ -218,12 +218,12 @@ export default function LibraryPage() {
                 <div className="flex items-center gap-2 mb-2">
                   <div className="flex items-center gap-1.5">
                     <div className="w-1.5 h-1.5 rounded-full bg-primary/60" />
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-                      Ø {diameter} mm
+                    <span className="text-[13px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {diameter} mm
                     </span>
                   </div>
                   <div className="flex-1 h-px bg-border/40" />
-                  <span className="text-[10px] text-muted-foreground/50">{items.length}</span>
+                  <span className="text-[13px] text-muted-foreground">{items.length}</span>
                 </div>
 
                 {/* Implant cards */}
@@ -256,16 +256,16 @@ function CatalogRow({ item }: { item: CatalogItem }) {
         <div className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${lineColors?.dot ?? "bg-muted-foreground/40"}`} />
         <div className="min-w-0">
           <div className="flex items-baseline gap-1.5 flex-wrap">
-            <span className="text-[13px] font-semibold">{item.body}</span>
-            <span className="text-[12px] text-muted-foreground">
-              Ø{item.diameter} × {item.length} mm
+            <span className="text-[15px] font-semibold">{item.body}</span>
+            <span className="text-[14px] text-muted-foreground">
+              {item.platform === "MUA" || item.platform === "Base" ? `GH ${item.diameter} mm` : `Ø${item.diameter} × ${item.length} mm`}
             </span>
           </div>
           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-            <span className="text-[11px] text-muted-foreground/70">{item.surface}</span>
-            <span className="text-[10px] text-muted-foreground/40">·</span>
+            <span className="text-[13px] text-muted-foreground">{item.surface}</span>
+            <span className="text-[13px] text-muted-foreground">·</span>
             <span
-              className="text-[11px] font-mono text-muted-foreground/70"
+              className="text-[13px] font-mono text-muted-foreground"
               data-testid={`catalog-ref-${item.id}`}
             >
               {item.refNumber}
@@ -275,7 +275,7 @@ function CatalogRow({ item }: { item: CatalogItem }) {
       </div>
       {/* Line badge */}
       <span
-        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${
+        className={`text-[13px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${
           lineColors?.pill ?? "bg-muted/50 text-muted-foreground border-border/50"
         }`}
       >

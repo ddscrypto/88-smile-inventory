@@ -3,6 +3,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ArrowDownLeft, ArrowUpRight, Package, XCircle, Clock, Pencil } from "lucide-react";
 import type { Activity } from "@shared/schema";
 
+export const ACTION_LABEL: Record<string, string> = {
+  checked_out: "Checked out", checked_in: "Checked in", added: "Added", deleted: "Deleted", updated: "Edited", trashed: "Surgical discard", corrected: "Size corrected", count_missing: "Not found in count",
+};
+
 export default function ActivityPage() {
   const { data: activities = [], isLoading } = useQuery<Activity[]>({
     queryKey: ["/api/activities"],
@@ -19,16 +23,7 @@ export default function ActivityPage() {
     }
   };
 
-  const getLabel = (action: string) => {
-    switch (action) {
-      case "checked_out": return "Checked Out";
-      case "checked_in": return "Checked In";
-      case "added": return "Added";
-      case "deleted": return "Removed";
-      case "updated": return "Updated";
-      default: return action;
-    }
-  };
+  const getLabel = (action: string) => ACTION_LABEL[action] || action;
 
   // Group activities by date
   const grouped: Record<string, Activity[]> = {};
@@ -37,6 +32,7 @@ export default function ActivityPage() {
       weekday: "long",
       month: "short",
       day: "numeric",
+      year: "numeric",
     });
     if (!grouped[date]) grouped[date] = [];
     grouped[date].push(act);
@@ -53,7 +49,7 @@ export default function ActivityPage() {
       {/* Header */}
       <div>
         <h2 className="text-xl font-bold tracking-tight" data-testid="text-activity-title">Activity</h2>
-        <p className="text-[13px] text-muted-foreground mt-0.5">Complete history of changes</p>
+        <p className="text-[15px] text-muted-foreground mt-0.5">Complete history of changes</p>
       </div>
 
       {isLoading ? (
@@ -63,16 +59,16 @@ export default function ActivityPage() {
       ) : activities.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border/60 p-10 text-center">
           <div className="w-12 h-12 rounded-2xl bg-muted/50 flex items-center justify-center mx-auto mb-3">
-            <Clock className="w-5 h-5 text-muted-foreground/50" />
+            <Clock className="w-5 h-5 text-muted-foreground" />
           </div>
           <p className="text-sm font-medium text-muted-foreground">No activity yet</p>
-          <p className="text-xs text-muted-foreground/60 mt-1">Scan a QR code to get started</p>
+          <p className="text-[13px] text-muted-foreground mt-1">Scan a QR code to get started</p>
         </div>
       ) : (
         <div className="space-y-6">
           {Object.entries(grouped).map(([date, acts]) => (
             <div key={date}>
-              <h3 className="text-[11px] font-semibold text-muted-foreground/70 uppercase tracking-wider mb-2.5">{date}</h3>
+              <h3 className="text-[13px] font-semibold text-muted-foreground uppercase tracking-wider mb-2.5">{date}</h3>
               <div className="space-y-1">
                 {acts.map(act => {
                   const { icon: Icon, color, bg } = getIconData(act.action);
@@ -86,12 +82,12 @@ export default function ActivityPage() {
                         <Icon className={`w-4 h-4 ${color}`} />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium">{getLabel(act.action)}</div>
-                        <div className="text-[11px] text-muted-foreground truncate">
-                          {act.staffName}{act.notes ? ` · ${act.notes}` : ""}
+                        <div className="text-[15px] font-medium">{getLabel(act.action)}</div>
+                        <div className="text-[13px] text-muted-foreground">
+                          {act.staffName === "Unknown" ? "No name recorded" : act.staffName}{act.notes ? ` · ${act.notes}` : ""}
                         </div>
                       </div>
-                      <span className="text-[11px] text-muted-foreground/60 font-medium tabular-nums shrink-0">
+                      <span className="text-[13px] text-muted-foreground font-medium tabular-nums shrink-0">
                         {timeString(act.timestamp)}
                       </span>
                     </div>

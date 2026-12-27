@@ -1,87 +1,37 @@
-import type { Express } from "express";
-import { createServer, type Server } from "http";
-import { storage } from "./storage";
-import { insertStaffSchema, insertImplantSchema } from "@shared/schema";
+import type { Express, Response } from "express";
+import type { Server } from "http";
+import { storage, backup } from "./storage";
+import { insertStaffSchema, type Implant } from "@shared/schema";
 import { z } from "zod";
+import { adminOnly, isAdmin, setupAuth, type AuthedRequest } from "./auth";
+import * as stock from "./stock";
 
-export async function registerRoutes(
-  httpServer: Server,
-  app: Express
-): Promise<Server> {
+const editable = z.object({
+  brand: z.string(), productName: z.string(), lotNumber: z.string(), refNumber: z.string(), size: z.string(), diameter: z.string(), length: z.string(),
+  expirationDate: z.string(), supplier: z.string(), cost: z.string(), location: z.string(), notes: z.string(),
+}).partial();
 
-  // --- GTIN Lookup (GUDID proxy to avoid CORS) ---
-  // Local GTIN-to-REF fallback for products not in GUDID (e.g., Helix Short MUAs)
-  const LOCAL_GTIN_MAP: Record<string, { catalogNumber: string; brandName: string; deviceDescription: string }> = {
-    // HS MUA straight 0°
-    "07899878057528": { catalogNumber: "115.291", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 0.2mm" },
-    "07899878057535": { catalogNumber: "115.292", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 1.5mm" },
-    "07899878057542": { catalogNumber: "115.293", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 2.5mm" },
-    "07899878057559": { catalogNumber: "115.294", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 3.5mm" },
-    "07899878057566": { catalogNumber: "115.295", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 4.5mm" },
-    // HS MUA angled 17°
-    "07899878057573": { catalogNumber: "115.296", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 17D 0.6mm" },
-    "07899878057580": { catalogNumber: "115.298", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 17D 2.5mm" },
-    "07899878057597": { catalogNumber: "115.297", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 17D 1.5mm" },
-    "07899878057603": { catalogNumber: "115.299", brandName: "Neodent", deviceDescription: "HS MINI CONICAL ABUTMENT 17D 3.5mm" },
-  };
+const addSchema = z.object({
+  code: z.string().max(400).default(""), qty: z.number().int().min(1).max(50).default(1),
+  product: z.object({ brand: z.string(), name: z.string().min(1), ref: z.string(), size: z.string(), diameter: z.string(), length: z.string() }).partial(),
+  lot: z.string().default(""), expiration: z.string().default(""), supplier: z.string().default(""), cost: z.string().default(""),
+  location: z.enum(["Storage", "Lab Wall"]), notes: z.string().default(""),
+});
 
-  // Old 109.xxx to new 140.xxx REF translation
-  // ONLY include mappings VERIFIED by physical boxes — inferred mappings caused wrong sizes
-  // To add a new mapping: scan a box, compare REF and size against catalog, then add here
-  const OLD_TO_NEW_REF: Record<string, string> = {
-    // 3.5mm Helix GM — same number in both systems
-    "109.947": "140.947",  // 3.5×16mm (confirmed)
-    // 5.0mm Helix GM
-    "109.953": "140.948",  // 5.0×8mm (confirmed)
-    "109.954": "140.949",  // 5.0×10mm (confirmed)
-    // 4.3mm Helix GM
-    "109.950": "140.984",  // 4.3×11.5mm (confirmed)
-  };
+export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
+  setupAuth(app);
 
-  app.get("/api/lookup-gtin/:gtin", async (req, res) => {
-    const gtin = req.params.gtin;
-    try {
-      const response = await fetch(`https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=${gtin}`);
-      if (response.ok) {
-        const data = await response.json();
-        const device = (data as any)?.gudid?.device;
-        if (device?.catalogNumber) {
-          // Translate old 109.xxx REFs to new 140.xxx REFs
-          const rawRef = device.catalogNumber as string;
-          const translatedRef = OLD_TO_NEW_REF[rawRef] || rawRef;
-          return res.json({
-            catalogNumber: translatedRef,
-            brandName: device.brandName || "",
-            deviceDescription: device.deviceDescription || "",
-            versionModelNumber: device.versionModelNumber || "",
-          });
-        }
-      }
-    } catch {
-      // GUDID failed — fall through to local map
-    }
+  // Boxes checked out for 48h move to usage history; one database copy a day
+  const upkeep = () => { try { stock.purgeUsed(); backup(); } catch (e) { console.error("upkeep", e); } };
+  upkeep();
+  setInterval(upkeep, 30 * 60e3).unref();
 
-    // Fallback: check local GTIN map (for products not in GUDID)
-    const local = LOCAL_GTIN_MAP[gtin];
-    if (local) {
-      return res.json(local);
-    }
-
-    res.status(404).json({ error: "GTIN not found" });
-  });
+  const who = (req: AuthedRequest) => req.staff!.name;
+  const one = (id: number, req: AuthedRequest) => { const i = stock.items().find(x => x.id === id); return i && stock.publicItem(i, isAdmin(req)); };
+  const attempt = async (res: Response, fn: () => any) => { try { res.json((await fn()) ?? { ok: true }); } catch (e: any) { res.status(400).json({ error: e.message }); } };
 
   // --- Catalog ---
-  app.get("/api/catalog", (req, res) => {
-    const q = req.query.q as string | undefined;
-    const line = req.query.line as string | undefined;
-    if (q && q.trim()) {
-      res.json(storage.searchCatalog(q.trim()));
-    } else if (line) {
-      res.json(storage.getCatalogByLine(line));
-    } else {
-      res.json(storage.getCatalog());
-    }
-  });
+  app.get("/api/catalog", (_req, res) => { res.json(storage.getCatalog()); });
 
   // --- Staff ---
   app.get("/api/staff", (_req, res) => {
@@ -89,272 +39,131 @@ export async function registerRoutes(
     res.json(staff);
   });
 
-  app.post("/api/staff", (req, res) => {
+  app.post("/api/staff", adminOnly, (req, res) => {
     const parsed = insertStaffSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.message });
     const staff = storage.createStaff(parsed.data);
     res.json(staff);
   });
 
-  app.patch("/api/staff/:id", (req, res) => {
+  app.patch("/api/staff/:id", adminOnly, (req, res) => {
     const id = Number(req.params.id);
     const { name, role } = req.body;
     const existing = storage.getStaffById(id);
     if (!existing) return res.status(404).json({ error: "Not found" });
+    if (existing.role === "dentist" && role !== "dentist" && storage.getStaff().filter(x => x.role === "dentist").length < 2) return res.status(400).json({ error: "The app needs at least one admin" });
     const updated = storage.updateStaff(id, { name, role });
     res.json(updated);
   });
 
-  app.delete("/api/staff/:id", (req, res) => {
+  app.delete("/api/staff/:id", adminOnly, (req, res) => {
+    const s = storage.getStaffById(Number(req.params.id));
+    if (s?.role === "dentist" && storage.getStaff().filter(x => x.role === "dentist").length < 2) return res.status(400).json({ error: "The app needs at least one admin" });
     storage.deleteStaff(Number(req.params.id));
     res.json({ ok: true });
   });
 
-  // --- Staff PIN ---
-  app.post("/api/staff/:id/set-pin", (req, res) => {
-    const id = Number(req.params.id);
-    const { pin } = req.body;
-    if (!pin || typeof pin !== "string" || pin.length < 4) {
-      return res.status(400).json({ error: "Password must be at least 4 characters" });
-    }
-    const ok = storage.setStaffPin(id, pin);
-    if (!ok) return res.status(404).json({ error: "Staff not found" });
-    res.json({ ok: true });
-  });
-
-  app.post("/api/staff/:id/verify-pin", (req, res) => {
-    const id = Number(req.params.id);
-    const { pin } = req.body;
-    if (!pin || typeof pin !== "string") {
-      return res.status(400).json({ error: "Password required" });
-    }
-    const valid = storage.verifyStaffPin(id, pin);
-    res.json({ valid });
-  });
-
-  app.post("/api/staff/:id/reset-pin", (req, res) => {
-    const id = Number(req.params.id);
-    const ok = storage.resetStaffPin(id);
-    if (!ok) return res.status(404).json({ error: "Staff not found" });
-    res.json({ ok: true });
-  });
-
-  // --- Implants ---
-  app.get("/api/implants", (req, res) => {
-    const q = req.query.q as string | undefined;
-    if (q && q.trim()) {
-      res.json(storage.searchImplants(q.trim()));
-    } else {
-      res.json(storage.getImplants());
-    }
-  });
-
+  // --- Items ---
+  app.get("/api/implants", (req: AuthedRequest, res) => { res.json(stock.items().map(i => stock.publicItem(i, isAdmin(req)))); });
   app.get("/api/implants/:id", (req, res) => {
-    const implant = storage.getImplantById(Number(req.params.id));
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    res.json(implant);
+    const item = one(Number(req.params.id), req);
+    item ? res.json(item) : res.status(404).json({ error: "Not found" });
   });
 
-  app.get("/api/implants/qr/:qrData", (req, res) => {
-    const implant = storage.getImplantByQr(decodeURIComponent(req.params.qrData));
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    res.json(implant);
-  });
+  app.post("/api/scan", (req, res) => attempt(res, async () => {
+    const code = String(req.body?.code || "").trim().slice(0, 400);
+    if (!code) throw new Error("Nothing scanned");
+    const r = await stock.resolve(code), admin = isAdmin(req);
+    return { ...r, matches: r.matches.map(i => stock.publicItem(i, admin)), useFirst: r.useFirst && stock.publicItem(r.useFirst, admin) };
+  }));
 
-  app.get("/api/implants/lot/:lotNumber", (req, res) => {
-    const implant = storage.getImplantByLot(decodeURIComponent(req.params.lotNumber));
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    res.json(implant);
-  });
+  app.post("/api/implants/add", (req, res) => attempt(res, () => {
+    const p = addSchema.parse(req.body);
+    const made = stock.addBoxes({ ...p, cost: isAdmin(req) ? p.cost : "", staff: who(req) });
+    return { added: made.length, id: made[0].id };
+  }));
 
-  app.post("/api/implants", (req, res) => {
-    const parsed = insertImplantSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: parsed.error.message });
-    const implant = storage.createImplant(parsed.data);
-    // Log the add activity
-    storage.createActivity({
-      implantId: implant.id,
-      action: "added",
-      staffName: parsed.data.addedBy || "System",
-      timestamp: new Date().toISOString(),
-      notes: "Item added to inventory",
-    });
-    res.json(implant);
-  });
-
-  app.patch("/api/implants/:id", (req, res) => {
-    const id = Number(req.params.id);
-    const implant = storage.updateImplant(id, req.body);
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    res.json(implant);
-  });
-
-  app.delete("/api/implants/:id", (req, res) => {
-    const id = Number(req.params.id);
-    const existing = storage.getImplantById(id);
-    if (existing) {
-      storage.createActivity({
-        implantId: id,
-        action: "deleted",
-        staffName: req.body?.staffName || "System",
-        timestamp: new Date().toISOString(),
-        notes: `Removed: ${existing.brand} ${existing.productName}`,
-      });
+  app.patch("/api/implants/:id", (req, res) => attempt(res, () => {
+    const id = Number(req.params.id), before = storage.getImplantById(id);
+    if (!before) throw new Error("Not found");
+    const data = editable.parse(req.body);
+    if (!isAdmin(req)) delete data.cost;
+    const changed = (Object.keys(data) as (keyof typeof data)[]).filter(k => data[k] !== before[k]);
+    if (changed.length) {
+      if ((changed.includes("diameter") || changed.includes("length")) && !changed.includes("size") && /^Ø/.test(before.size)) data.size = `Ø${data.diameter ?? before.diameter}×${data.length ?? before.length}mm`;
+      storage.updateImplant(id, data);
+      stock.log(id, "updated", who(req), changed.map(k => k === "cost" ? "cost changed" : `${k}: ${before[k] || "none"} → ${data[k] || "none"}`).join("; "));
     }
-    storage.deleteImplant(id);
-    res.json({ ok: true });
+    return one(id, req);
+  }));
+
+  app.delete("/api/implants/:id", adminOnly, (req, res) => attempt(res, () => {
+    const i = storage.getImplantById(Number(req.params.id));
+    if (!i) throw new Error("Not found");
+    stock.archive(i, "deleted", who(req));
+    stock.log(i.id, "deleted", who(req), `Removed: ${i.brand} ${i.productName} ${i.size}`);
+    storage.deleteImplant(i.id);
+  }));
+
+  // --- Check out / in / surgical discard ---
+  const move = (path: string, from: Implant["status"][], to: string, action: string, note = "") =>
+    app.post(`/api/implants/:id/${path}`, (req, res) => attempt(res, () => {
+      const id = Number(req.params.id), i = storage.getImplantById(id);
+      if (!i) throw new Error("Not found");
+      if (!from.includes(i.status)) throw new Error(`Already ${i.status === "out" ? "checked out" : i.status === "in" ? "in stock" : "discarded"}`);
+      storage.updateImplant(id, { status: to, lastActionAt: new Date().toISOString() });
+      stock.log(id, action, who(req), note);
+      return one(id, req);
+    }));
+  move("checkout", ["in"], "out", "checked_out");
+  move("checkin", ["out", "trashed"], "in", "checked_in");
+  move("trash", ["out"], "trashed", "trashed", "Discarded during surgery");
+
+  // --- Barcode check ---
+  app.post("/api/barcode-check/fix", adminOnly, (req, res) => attempt(res, () => ({ fixed: stock.fixFromBarcode(Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : null, who(req)) })));
+  app.post("/api/barcode-check/keep/:id", adminOnly, (req, res) => attempt(res, () => stock.keepStored(Number(req.params.id), who(req))));
+
+  // --- Stock levels ---
+  app.get("/api/levels", (_req, res) => { res.json({ levels: stock.levels(), chart: stock.sizeChart() }); });
+  app.put("/api/levels", adminOnly, (req, res) => attempt(res, () => {
+    const { key, target } = z.object({ key: z.string().includes("|").max(200), target: z.number().int().min(0).max(99).nullable() }).parse(req.body);
+    stock.setTarget(key, target);
+  }));
+
+  // --- Physical counts ---
+  app.get("/api/counts", (_req, res) => { res.json(stock.listCounts()); });
+  app.post("/api/counts", (req, res) => attempt(res, () => ({ id: stock.startCount(z.enum(["Storage", "Lab Wall"]).parse(req.body?.location), who(req)) })));
+  app.get("/api/counts/:id", (req, res) => { const c = stock.countDetail(Number(req.params.id)); c ? res.json(c) : res.status(404).json({ error: "Not found" }); });
+  app.post("/api/counts/:id/scan", (req, res) => attempt(res, () => stock.countScan(Number(req.params.id), { code: String(req.body?.code || "").slice(0, 400), itemId: Number(req.body?.itemId) || undefined }, who(req))));
+  app.patch("/api/counts/:id/scans/:scanId", (req, res) => attempt(res, () => stock.setScanQty(Number(req.params.id), Number(req.params.scanId), z.number().int().min(0).max(200).parse(req.body?.qty))));
+  app.post("/api/counts/:id/finish", (req, res) => attempt(res, () => stock.setCountStatus(Number(req.params.id), "review")));
+  app.post("/api/counts/:id/reopen", (req, res) => attempt(res, () => stock.setCountStatus(Number(req.params.id), "open")));
+  app.post("/api/counts/:id/cancel", (req, res) => attempt(res, () => stock.setCountStatus(Number(req.params.id), "cancelled")));
+  app.post("/api/counts/:id/approve", adminOnly, (req, res) => attempt(res, () => stock.approveCount(Number(req.params.id), who(req))));
+
+  // --- Activity, reports, export ---
+  app.get("/api/activities", (req, res) => { res.json(storage.getActivities(Math.min(Number(req.query.limit) || 50, 1000))); });
+  app.get("/api/activities/implant/:implantId", (req, res) => { res.json(storage.getActivitiesByImplant(Number(req.params.implantId))); });
+  app.get("/api/stats", (req: AuthedRequest, res) => { const s = stock.stats(); res.json(isAdmin(req) ? s : { ...s, trashedCost: 0, stockValue: 0 }); });
+  app.get("/api/analytics/staff-summary", (_req, res) => { res.json(storage.getStaffActivitySummary()); });
+  app.get("/api/analytics/staff/:name", (req, res) => { res.json(storage.getStaffActivities(req.params.name, Math.min(Number(req.query.limit) || 100, 1000))); });
+  app.get("/api/export.csv", adminOnly, (_req, res) => {
+    res.type("text/csv").attachment(`88-smile-inventory-${new Date().toISOString().slice(0, 10)}.csv`).send(stock.csv());
   });
 
-  // --- Check In / Out ---
-  app.post("/api/implants/:id/checkout", (req, res) => {
-    const id = Number(req.params.id);
-    const { staffName, notes } = req.body;
-    const implant = storage.updateImplant(id, { status: "out", lastActionAt: new Date().toISOString() });
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    storage.createActivity({
-      implantId: id,
-      action: "checked_out",
-      staffName: staffName || "Unknown",
-      timestamp: new Date().toISOString(),
-      notes: notes || "",
-    });
-    res.json(implant);
-  });
-
-  app.post("/api/implants/:id/checkin", (req, res) => {
-    const id = Number(req.params.id);
-    const { staffName, notes } = req.body;
-    const implant = storage.updateImplant(id, { status: "in", lastActionAt: new Date().toISOString() });
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    storage.createActivity({
-      implantId: id,
-      action: "checked_in",
-      staffName: staffName || "Unknown",
-      timestamp: new Date().toISOString(),
-      notes: notes || "",
-    });
-    res.json(implant);
-  });
-
-  app.post("/api/implants/:id/trash", (req, res) => {
-    const id = Number(req.params.id);
-    const { staffName, notes } = req.body;
-    const implant = storage.updateImplant(id, { status: "trashed", lastActionAt: new Date().toISOString() });
-    if (!implant) return res.status(404).json({ error: "Not found" });
-    storage.createActivity({
-      implantId: id,
-      action: "trashed",
-      staffName: staffName || "Unknown",
-      timestamp: new Date().toISOString(),
-      notes: notes || "Discarded during surgery",
-    });
-    res.json(implant);
-  });
-
-  // --- Activity Log ---
-  app.get("/api/activities", (req, res) => {
-    const limit = Number(req.query.limit) || 50;
-    res.json(storage.getActivities(limit));
-  });
-
-  app.get("/api/activities/implant/:implantId", (req, res) => {
-    res.json(storage.getActivitiesByImplant(Number(req.params.implantId)));
-  });
-
-  // --- Face ID / WebAuthn ---
-  // Get challenge for registration or authentication
-  app.get("/api/webauthn/challenge", (_req, res) => {
-    const challenge = Buffer.from(crypto.randomUUID().replace(/-/g, ""), "hex");
-    res.json({ challenge: challenge.toString("base64url") });
-  });
-
-  // Save credential ID after registration
-  app.post("/api/staff/:id/webauthn/register", (req, res) => {
-    const id = Number(req.params.id);
-    const { credentialId } = req.body;
-    if (!credentialId) return res.status(400).json({ error: "credentialId required" });
-    storage.setStaffWebAuthnCredential(id, credentialId);
-    res.json({ ok: true });
-  });
-
-  // Get credential ID for authentication
-  app.get("/api/staff/:id/webauthn/credential", (req, res) => {
-    const id = Number(req.params.id);
-    const credentialId = storage.getStaffWebAuthnCredential(id);
-    res.json({ credentialId });
-  });
-
-  // --- Dashboard stats ---
-  app.get("/api/stats", (_req, res) => {
-    const all = storage.getImplants();
-    const totalItems = all.length;
-    const inStock = all.filter(i => i.status === "in").length;
-    const checkedOut = all.filter(i => i.status === "out").length;
-    const expiringSoon = all.filter(i => {
-      if (!i.expirationDate) return false;
-      const exp = new Date(i.expirationDate);
-      const now = new Date();
-      const diffDays = (exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
-      return diffDays > 0 && diffDays <= 90;
-    }).length;
-    const expired = all.filter(i => {
-      if (!i.expirationDate) return false;
-      return new Date(i.expirationDate) < new Date();
-    }).length;
-
-    // Brand breakdown
-    const brands: Record<string, number> = {};
-    all.forEach(i => {
-      const b = i.brand || "Unspecified";
-      brands[b] = (brands[b] || 0) + 1;
-    });
-
-    const trashed = all.filter(i => i.status === "trashed").length;
-    const trashedCost = all
-      .filter(i => i.status === "trashed")
-      .reduce((sum, i) => sum + (parseFloat(i.cost || "0") || 0), 0);
-
-    res.json({ totalItems, inStock, checkedOut, expiringSoon, expired, brands, trashed, trashedCost });
-  });
-
-  // --- Analytics: Staff Summary ---
-  app.get("/api/analytics/staff-summary", (_req, res) => {
-    res.json(storage.getStaffActivitySummary());
-  });
-
-  // --- Analytics: Staff Detail ---
-  app.get("/api/analytics/staff/:name", (req, res) => {
-    const name = decodeURIComponent(req.params.name);
-    const limit = Number(req.query.limit) || 100;
-    const activities = storage.getStaffActivities(name, limit);
-    res.json(activities);
-  });
-
-  // --- Analytics: Most Used Sizes ---
-  app.get("/api/analytics/most-used", (req, res) => {
-    const limit = Number(req.query.limit) || 5;
-    res.json(storage.getMostUsedSizes(limit));
-  });
-
-  // --- Analytics: Low Stock Alert ---
-  app.get("/api/analytics/low-stock", (_req, res) => {
-    const thresholdStr = storage.getSetting("low_stock_threshold");
-    const threshold = thresholdStr ? parseInt(thresholdStr, 10) : 2;
-    res.json(storage.getLowStockItems(threshold));
-  });
-
-  // --- Settings ---
+  // --- Settings (only this key is reachable from the app) ---
+  const KEYS = ["low_stock_threshold"];
   app.get("/api/settings/:key", (req, res) => {
-    const value = storage.getSetting(req.params.key);
-    res.json({ key: req.params.key, value: value ?? null });
+    if (!KEYS.includes(req.params.key)) return res.status(404).json({ error: "Unknown setting" });
+    res.json({ key: req.params.key, value: storage.getSetting(req.params.key) ?? null });
+  });
+  app.put("/api/settings/:key", adminOnly, (req, res) => {
+    const v = Number(req.body?.value);
+    if (!KEYS.includes(String(req.params.key)) || !Number.isInteger(v) || v < 0 || v > 50) return res.status(400).json({ error: "Invalid setting" });
+    storage.setSetting(String(req.params.key), String(v));
+    res.json({ key: req.params.key, value: String(v) });
   });
 
-  app.put("/api/settings/:key", (req, res) => {
-    const { value } = req.body;
-    if (value === undefined || value === null) return res.status(400).json({ error: "value required" });
-    storage.setSetting(req.params.key, String(value));
-    res.json({ key: req.params.key, value: String(value) });
-  });
-
+  app.use("/api", (_req, res) => { res.status(404).json({ error: "Not found" }); });
   return httpServer;
 }

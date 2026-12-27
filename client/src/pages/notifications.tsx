@@ -1,32 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bell, ShoppingCart, AlertTriangle, Clock, Package, ChevronRight, MoreHorizontal } from "lucide-react";
+import { Bell, ShoppingCart, AlertTriangle, Clock, Package, ChevronRight } from "lucide-react";
 import { Link } from "wouter";
-import type { Implant } from "@shared/schema";
-
-interface LowStockItem {
-  diameter: string;
-  length: string;
-  body: string;
-  line: string;
-  inStockCount: number;
-}
+import { fmtDate, LINE_LABEL, type Item, type LevelsData } from "@/lib/inventory";
 
 export default function NotificationsPage() {
-  const { data: lowStock = [] } = useQuery<LowStockItem[]>({ queryKey: ["/api/analytics/low-stock"] });
-  const { data: implants = [] } = useQuery<Implant[]>({ queryKey: ["/api/implants"] });
+  const { data: lv } = useQuery<LevelsData>({ queryKey: ["/api/levels"] });
+  const lowStock = (lv?.levels || []).filter(l => l.need > 0).sort((a, b) => a.inStock - b.inStock);
+  const { data: implants = [] } = useQuery<Item[]>({ queryKey: ["/api/implants"] });
 
-  const expiringSoon = implants.filter(i => {
-    if (!i.expirationDate) return false;
-    const exp = new Date(i.expirationDate);
-    const now = new Date();
-    const diffDays = (exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
-    return diffDays > 0 && diffDays <= 90;
-  });
+  const soon = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  const expiringSoon = implants.filter(i => i.status === "in" && !i.expired && i.expirationDate && i.expirationDate <= soon);
 
-  const expired = implants.filter(i => {
-    if (!i.expirationDate) return false;
-    return new Date(i.expirationDate) < new Date();
-  });
+  const expired = implants.filter(i => i.status === "in" && i.expired);
 
   const checkedOut = implants.filter(i => i.status === "out");
 
@@ -37,9 +22,6 @@ export default function NotificationsPage() {
       {/* Header — Shortly style */}
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-[28px] font-bold tracking-tight leading-tight" data-testid="text-notifications-title">Alerts</h1>
-        <button className="w-10 h-10 rounded-full bg-white dark:bg-card border border-border/40 flex items-center justify-center">
-          <MoreHorizontal className="w-[18px] h-[18px] text-muted-foreground" />
-        </button>
       </div>
 
       {!hasAlerts ? (
@@ -48,9 +30,9 @@ export default function NotificationsPage() {
           <div className="w-28 h-28 rounded-3xl bg-muted/40 flex items-center justify-center mb-5">
             <Bell className="w-14 h-14 text-muted-foreground/20" strokeWidth={1} />
           </div>
-          <h3 className="text-lg font-bold text-foreground mb-1">Nothing to see here</h3>
-          <p className="text-[13px] text-muted-foreground leading-relaxed max-w-[280px]">
-            Set alerts to stay on top of your items wherever you are.
+          <h3 className="text-lg font-bold text-foreground mb-1">All clear</h3>
+          <p className="text-[15px] text-muted-foreground leading-relaxed max-w-[280px]">
+            No low, expired or checked-out boxes.
           </p>
         </div>
       ) : (
@@ -67,11 +49,11 @@ export default function NotificationsPage() {
               {lowStock.map((item, idx) => (
                 <div key={idx} className="flex items-center justify-between px-4 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium">{item.body || item.line || "Implant"}</div>
-                    <div className="text-[11px] text-muted-foreground">{item.diameter}mm x {item.length}mm</div>
+                    <div className="text-[15px] font-medium">{item.kind === "mua" ? item.name : `${LINE_LABEL[item.name] || item.name} ${item.size}`}</div>
+                    <div className="text-[13px] text-muted-foreground">Target {item.target}, order {item.need}</div>
                   </div>
-                  <span className={`text-[13px] font-bold tabular-nums ${item.inStockCount <= 1 ? "text-red-500" : "text-rose-500"}`}>
-                    {item.inStockCount} left
+                  <span className={`text-[15px] font-bold tabular-nums ${item.inStock <= 1 ? "text-red-500" : "text-rose-500"}`}>
+                    {item.inStock} left
                   </span>
                 </div>
               ))}
@@ -91,10 +73,10 @@ export default function NotificationsPage() {
                 <Link key={item.id} href={`/implant/${item.id}`}>
                   <div className="flex items-center justify-between px-4 py-2.5 hover:bg-muted/20 transition-colors cursor-pointer">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium">{item.brand} {item.productName}</div>
-                      <div className="text-[11px] text-muted-foreground">Exp: {item.expirationDate}</div>
+                      <div className="text-[15px] font-medium">{item.realName} {item.realSize}</div>
+                      <div className="text-[13px] text-muted-foreground">{fmtDate(item.expirationDate)} · Lot {item.lotNumber}</div>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                   </div>
                 </Link>
               ))}
@@ -114,10 +96,10 @@ export default function NotificationsPage() {
                 <Link key={item.id} href={`/implant/${item.id}`}>
                   <div className="flex items-center justify-between px-4 py-2.5 hover:bg-muted/20 transition-colors cursor-pointer">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium">{item.brand} {item.productName}</div>
-                      <div className="text-[11px] text-muted-foreground">Exp: {item.expirationDate}</div>
+                      <div className="text-[15px] font-medium">{item.realName} {item.realSize}</div>
+                      <div className="text-[13px] text-muted-foreground">{fmtDate(item.expirationDate)} · Lot {item.lotNumber}</div>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                   </div>
                 </Link>
               ))}
@@ -137,10 +119,10 @@ export default function NotificationsPage() {
                 <Link key={item.id} href={`/implant/${item.id}`}>
                   <div className="flex items-center justify-between px-4 py-2.5 hover:bg-muted/20 transition-colors cursor-pointer">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium">{item.brand} {item.productName}</div>
-                      <div className="text-[11px] text-muted-foreground">By: {item.addedBy}</div>
+                      <div className="text-[15px] font-medium">{item.realName} {item.realSize}</div>
+                      <div className="text-[13px] text-muted-foreground">Lot {item.lotNumber}</div>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                   </div>
                 </Link>
               ))}
@@ -165,10 +147,10 @@ function AlertSection({ icon, title, subtitle, badgeColor, count, children }: {
       <div className="px-4 py-3 flex items-center gap-3 border-b border-border/30">
         {icon}
         <div className="flex-1 min-w-0">
-          <div className="text-[13px] font-bold">{title}</div>
-          <div className="text-[11px] text-muted-foreground">{subtitle}</div>
+          <div className="text-[15px] font-bold">{title}</div>
+          <div className="text-[13px] text-muted-foreground">{subtitle}</div>
         </div>
-        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${badgeColor}`}>{count}</span>
+        <span className={`text-[13px] font-bold px-2 py-0.5 rounded-full ${badgeColor}`}>{count}</span>
       </div>
       <div className="divide-y divide-border/20">
         {children}

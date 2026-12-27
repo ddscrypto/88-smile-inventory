@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { useState } from "react";
 import {
   Search, User, Settings, BookOpen, BarChart3, Users, ClipboardList, ScanLine,
-  LogOut, Info, Smartphone, ChevronRight, Shield, Bell, Tags, Package
+  LogOut, Info, Smartphone, ChevronRight, Shield, Bell, Package, ClipboardCheck, ShieldAlert, Download, Grid3x3
 } from "lucide-react";
 
 export default function MenuPage() {
@@ -24,14 +24,19 @@ export default function MenuPage() {
       items: [
         { icon: ScanLine, label: "Scan", href: "/scan", desc: "Barcode & QR scanner" },
         { icon: Package, label: "Items", href: "/items", desc: "Inventory list" },
+        { icon: Grid3x3, label: "Stock & Reorder", href: "/stock", desc: "Levels by size, reorder list" },
+        { icon: ClipboardCheck, label: "Physical Count", href: "/counts", desc: "Count the shelves, stocktake" },
+        { icon: Bell, label: "Alerts", href: "/notifications", desc: "Low, expired, checked out" },
         { icon: ClipboardList, label: "Activity Log", href: "/activity", desc: "Full history" },
       ],
     },
     // Admin section — Dr. Destine only
     ...(isDoctor ? [{
       items: [
+        { icon: ShieldAlert, label: "Size Check", href: "/size-check", desc: "Fix sizes from box barcodes" },
+        { icon: Download, label: "Export to Excel (CSV)", href: "/api/export.csv", desc: "Download spreadsheet" },
         { icon: Users, label: "Manage Staff", href: "/settings", desc: "Add, edit, remove team" },
-        { icon: Shield, label: "Passwords", href: "/settings", desc: "Staff login security" },
+        { icon: Shield, label: "PIN Codes", href: "/settings", desc: "App and admin PIN security" },
         { icon: Bell, label: "Alert Settings", href: "/settings", desc: "Low stock thresholds" },
       ],
     }] : []),
@@ -65,7 +70,7 @@ export default function MenuPage() {
           placeholder="Search"
           value={search}
           onChange={e => setSearch(e.target.value)}
-          className="pl-10 h-11 rounded-xl bg-white dark:bg-card border-border/40 text-[14px]"
+          className="pl-10 h-11 rounded-xl bg-white dark:bg-card border-border/40 text-[16px]"
         />
       </div>
 
@@ -76,7 +81,7 @@ export default function MenuPage() {
         </div>
         <div className="flex-1 min-w-0">
           <div className="text-[15px] font-bold">{staffName || "Not signed in"}</div>
-          <div className="text-[12px] text-muted-foreground capitalize">{staffRole || ""} · 88 Smile Designs</div>
+          <div className="text-[14px] text-muted-foreground capitalize">{staffRole || ""} · 88 Smile Designs</div>
         </div>
       </div>
 
@@ -86,16 +91,17 @@ export default function MenuPage() {
           <div key={sIdx} className="rounded-2xl bg-white dark:bg-card border border-border/40 overflow-hidden divide-y divide-border/20">
             {section.items.map((item, iIdx) => {
               const Icon = item.icon;
+              const Row = item.href.startsWith("/api/") ? "a" : Link;
               return (
-                <Link key={iIdx} href={item.href}>
+                <Row key={iIdx} href={item.href}>
                   <div className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/20 transition-colors cursor-pointer" data-testid={`menu-item-${item.label.toLowerCase().replace(/\s/g, "-")}`}>
                     <Icon className="w-5 h-5 text-muted-foreground shrink-0" strokeWidth={1.6} />
                     <div className="flex-1 min-w-0">
-                      <div className="text-[14px] font-medium">{item.label}</div>
+                      <div className="text-[16px] font-medium">{item.label}</div>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                   </div>
-                </Link>
+                </Row>
               );
             })}
           </div>
@@ -109,15 +115,15 @@ export default function MenuPage() {
             data-testid="button-menu-signout"
           >
             <LogOut className="w-5 h-5 text-muted-foreground shrink-0" strokeWidth={1.6} />
-            <span className="text-[14px] font-medium">Sign out</span>
-            <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0 ml-auto" />
+            <span className="text-[16px] font-medium">Sign out</span>
+            <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0 ml-auto" />
           </button>
         </div>
 
         {/* PWA hint */}
         <div className="rounded-2xl bg-primary/5 dark:bg-primary/8 border border-primary/10 p-4 flex gap-3 items-start">
           <Smartphone className="w-4 h-4 text-primary mt-0.5 shrink-0" />
-          <p className="text-[12px] text-muted-foreground leading-relaxed">
+          <p className="text-[14px] text-muted-foreground leading-relaxed">
             Add this app to your iPhone home screen — tap the{" "}
             <span className="font-medium text-foreground">Share</span> button in Safari, then{" "}
             <span className="font-medium text-foreground">"Add to Home Screen."</span>
@@ -126,8 +132,8 @@ export default function MenuPage() {
 
         {/* Version footer */}
         <div className="text-center pt-2 pb-4">
-          <p className="text-[11px] text-muted-foreground/50 font-medium">Version 2.0.0</p>
-          <p className="text-[10px] text-muted-foreground/40 uppercase tracking-wider mt-0.5">88 Smile Designs · Mount Vernon, NY</p>
+          <p className="text-[13px] text-muted-foreground font-medium">Version 3.0</p>
+          <p className="text-[13px] text-muted-foreground uppercase tracking-wider mt-0.5">88 Smile Designs · Mount Vernon, NY</p>
         </div>
       </div>
     </div>

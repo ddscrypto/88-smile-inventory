@@ -1,47 +1,24 @@
-import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { queryClient, apiRequest } from "@/lib/queryClient";
 
-interface SessionContextType {
-  staffName: string;
-  staffRole: string;
-  isLoggedIn: boolean;
-  isDoctor: boolean; // Only Dr. Destine can modify/delete
-  login: (name: string, role: string) => void;
-  logout: () => void;
-}
+export interface Me { unlocked: boolean; staff: { id: number; name: string; role: string } | null }
+interface SessionContextType { loading: boolean; failed: boolean; retry: () => void; unlocked: boolean; staffName: string; staffRole: string; isLoggedIn: boolean; isDoctor: boolean; setMe: (m: Me) => void; logout: () => void }
 
-const SessionContext = createContext<SessionContextType>({
-  staffName: "",
-  staffRole: "",
-  isLoggedIn: false,
-  isDoctor: false,
-  login: () => {},
-  logout: () => {},
-});
-
-export function useSession() {
-  return useContext(SessionContext);
-}
+const SessionContext = createContext<SessionContextType>({} as SessionContextType);
+export const useSession = () => useContext(SessionContext);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [staffName, setStaffName] = useState("");
-  const [staffRole, setStaffRole] = useState("");
-
-  const login = useCallback((name: string, role: string) => {
-    setStaffName(name);
-    setStaffRole(role);
-  }, []);
-
-  const logout = useCallback(() => {
-    setStaffName("");
-    setStaffRole("");
-  }, []);
-
-  const isLoggedIn = staffName !== "";
-  const isDoctor = staffRole === "dentist";
-
+  const { data, isLoading, isError, refetch } = useQuery<Me>({ queryKey: ["/api/auth/me"], retry: 2 });
+  const setMe = (m: Me) => {
+    queryClient.removeQueries({ predicate: q => q.queryKey[0] !== "/api/auth/me" }); // never show one person's view to the next
+    queryClient.setQueryData(["/api/auth/me"], m);
+  };
+  const staff = data?.staff;
   return (
-    <SessionContext.Provider value={{ staffName, staffRole, isLoggedIn, isDoctor, login, logout }}>
-      {children}
-    </SessionContext.Provider>
+    <SessionContext.Provider value={{
+      loading: isLoading, failed: isError && !data, retry: () => refetch(), unlocked: !!data?.unlocked, staffName: staff?.name || "", staffRole: staff?.role || "", isLoggedIn: !!staff, isDoctor: staff?.role === "dentist",
+      setMe, logout: () => { apiRequest("POST", "/api/auth/logout").finally(() => setMe({ unlocked: true, staff: null })); },
+    }}>{children}</SessionContext.Provider>
   );
 }

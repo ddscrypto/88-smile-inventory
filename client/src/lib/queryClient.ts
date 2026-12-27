@@ -4,6 +4,8 @@ const API_BASE = "__PORT_5000__".startsWith("__") ? "" : "__PORT_5000__";
 
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
+    // Session ended: go back to the PIN screen instead of showing broken pages
+    if (res.status === 401 && !res.url.includes("/api/auth/")) queryClient.invalidateQueries({ queryKey: ["/api/auth/me"] });
     const text = (await res.text()) || res.statusText;
     throw new Error(`${res.status}: ${text}`);
   }
@@ -45,8 +47,8 @@ export const queryClient = new QueryClient({
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
       refetchInterval: false,
-      refetchOnWindowFocus: false,
-      staleTime: Infinity,
+      refetchOnWindowFocus: true, // several phones share this inventory
+      staleTime: 10_000,
       retry: false,
     },
     mutations: {

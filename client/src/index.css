@@ -31,7 +31,7 @@
   --secondary: 220 8% 93%;
   --secondary-foreground: 220 20% 10%;
   --muted: 220 6% 94%;
-  --muted-foreground: 220 6% 44%;
+  --muted-foreground: 220 8% 38%;
   --accent: 220 10% 93%;
   --accent-foreground: 220 20% 10%;
   --destructive: 0 70% 48%;
@@ -103,7 +103,7 @@
   --secondary: 220 10% 14%;
   --secondary-foreground: 210 10% 93%;
   --muted: 220 8% 16%;
-  --muted-foreground: 220 6% 52%;
+  --muted-foreground: 220 8% 66%;
   --accent: 220 10% 14%;
   --accent-foreground: 210 10% 93%;
   --destructive: 0 60% 52%;
@@ -277,3 +277,6 @@
     inset: -1px;
   }
 }
+
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

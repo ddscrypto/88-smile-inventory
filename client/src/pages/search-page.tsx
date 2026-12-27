@@ -3,30 +3,24 @@ import { useQuery } from "@tanstack/react-query";
 import { Search, ScanLine, Package, ChevronRight } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Link } from "wouter";
-import type { Implant, CatalogItem } from "@shared/schema";
-import { apiRequest } from "@/lib/queryClient";
+import type { CatalogItem } from "@shared/schema";
+import { matchesSearch, squash, type Item } from "@/lib/inventory";
 
 export default function SearchPage() {
   const [query, setQuery] = useState("");
 
-  const { data: implants = [] } = useQuery<Implant[]>({ queryKey: ["/api/implants"] });
+  const { data: implants = [] } = useQuery<Item[]>({ queryKey: ["/api/implants"] });
   const { data: catalog = [] } = useQuery<CatalogItem[]>({ queryKey: ["/api/catalog"] });
 
   const hasQuery = query.trim().length > 0;
-  const q = query.toLowerCase();
+  const q = query;
 
   const matchedImplants = hasQuery
-    ? implants.filter(i =>
-        [i.brand, i.productName, i.lotNumber, i.refNumber, i.size, i.diameter, i.length, i.qrData]
-          .some(f => f.toLowerCase().includes(q))
-      )
+    ? implants.filter(i => matchesSearch(i, query))
     : [];
 
   const matchedCatalog = hasQuery
-    ? catalog.filter(c =>
-        [c.brand, c.line, c.body, c.surface, c.diameter, c.length, c.refNumber]
-          .some(f => f.toLowerCase().includes(q))
-      ).slice(0, 10)
+    ? catalog.filter(c => squash([c.brand, c.line, c.body, c.surface, `${c.diameter}x${c.length}`, c.refNumber].join("|")).includes(squash(q))).slice(0, 10)
     : [];
 
   return (
@@ -43,7 +37,7 @@ export default function SearchPage() {
           placeholder="Search"
           value={query}
           onChange={e => setQuery(e.target.value)}
-          className="pl-10 h-11 rounded-xl bg-white dark:bg-card border-border/40 text-[14px]"
+          className="pl-10 h-11 rounded-xl bg-white dark:bg-card border-border/40 text-[16px]"
           autoFocus
         />
       </div>
@@ -57,30 +51,29 @@ export default function SearchPage() {
               <Search className="w-6 h-6 text-primary/40 absolute -top-1 -right-1" strokeWidth={2} />
             </div>
           </div>
-          <h3 className="text-lg font-bold text-foreground mb-1">Nothing to see here</h3>
-          <p className="text-[13px] text-muted-foreground">Enter text or scan to start your search.</p>
+          <h3 className="text-lg font-bold text-foreground mb-1">Find a box</h3>
+          <p className="text-[15px] text-muted-foreground">Search by size, lot, REF or location.</p>
         </div>
       ) : (
         <div className="space-y-5">
           {/* Inventory results */}
           {matchedImplants.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
+              <h3 className="text-[13px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
                 Inventory ({matchedImplants.length})
               </h3>
               <div className="rounded-2xl bg-white dark:bg-card border border-border/40 overflow-hidden divide-y divide-border/30">
-                {matchedImplants.slice(0, 8).map(item => (
+                {matchedImplants.slice(0, 30).map(item => (
                   <Link key={item.id} href={`/implant/${item.id}`}>
                     <div className="px-4 py-3 flex items-center gap-3 hover:bg-muted/20 transition-colors cursor-pointer">
                       <div className={`w-2 h-2 rounded-full shrink-0 ${item.status === "out" ? "bg-amber-400" : "bg-emerald-400"}`} />
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium truncate">{item.brand} {item.productName}</div>
-                        <div className="text-[11px] text-muted-foreground truncate">
-                          {item.diameter && item.length ? `${item.diameter}mm x ${item.length}mm` : ""}
-                          {item.lotNumber ? ` · Lot ${item.lotNumber}` : ""}
+                        <div className="text-[15px] font-medium truncate">{item.realName} {item.realSize}</div>
+                        <div className="text-[13px] text-muted-foreground truncate">
+                          {`Lot ${item.lotNumber || "—"} · ${item.location || "No location"}`}
                         </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                     </div>
                   </Link>
                 ))}
@@ -91,7 +84,7 @@ export default function SearchPage() {
           {/* Catalog results */}
           {matchedCatalog.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
+              <h3 className="text-[13px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
                 Library ({matchedCatalog.length})
               </h3>
               <div className="rounded-2xl bg-white dark:bg-card border border-border/40 overflow-hidden divide-y divide-border/30">
@@ -99,9 +92,9 @@ export default function SearchPage() {
                   <div key={item.id} className="px-4 py-3 flex items-center gap-3">
                     <div className="w-2 h-2 rounded-full bg-primary/30 shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium truncate">{item.body} — {item.line}</div>
-                      <div className="text-[11px] text-muted-foreground truncate">
-                        {item.diameter}mm x {item.length}mm · Ref {item.refNumber}
+                      <div className="text-[15px] font-medium truncate">{item.body} — {item.line}</div>
+                      <div className="text-[13px] text-muted-foreground truncate">
+                        {item.platform === "MUA" || item.platform === "Base" ? `GH ${item.diameter}mm · ${item.surface}` : `Ø${item.diameter}×${item.length}mm · ${item.surface}`} · REF {item.refNumber}
                       </div>
                     </div>
                   </div>
@@ -112,8 +105,8 @@ export default function SearchPage() {
 
           {matchedImplants.length === 0 && matchedCatalog.length === 0 && (
             <div className="text-center pt-12">
-              <p className="text-[14px] font-medium text-muted-foreground">No results for "{query}"</p>
-              <p className="text-[12px] text-muted-foreground/60 mt-1">Try a different search term</p>
+              <p className="text-[16px] font-medium text-muted-foreground">No results for "{query}"</p>
+              <p className="text-[14px] text-muted-foreground mt-1">Try a different search term</p>
             </div>
           )}
         </div>

@@ -1,20 +1,18 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Package, ScanLine, Bell, Menu, LogOut } from "lucide-react";
+import { LayoutDashboard, Package, ScanLine, Grid3x3, Menu } from "lucide-react";
 import { useState, useEffect, type ReactNode } from "react";
-import { useSession } from "@/lib/session-context";
 import { LogoIcon } from "@/components/logo";
 
 const navItems = [
   { href: "/", icon: LayoutDashboard, label: "Dashboard" },
   { href: "/items", icon: Package, label: "Items" },
   { href: "/scan", icon: ScanLine, label: "Scan" },
-  { href: "/notifications", icon: Bell, label: "Alerts" },
+  { href: "/stock", icon: Grid3x3, label: "Stock" },
   { href: "/menu", icon: Menu, label: "Menu" },
 ];
 
 export default function AppLayout({ children }: { children: ReactNode }) {
   const [location] = useLocation();
-  const { staffName, staffRole, logout } = useSession();
   const [isDark, setIsDark] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -24,7 +22,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   }, [isDark]);
 
   // Pages that show their own header (Shortly-style big title pages)
-  const noHeaderPages = ["/", "/items", "/search", "/notifications", "/menu", "/scan", "/library", "/settings", "/staff-report", "/activity"];
+  const noHeaderPages = ["/", "/items", "/search", "/notifications", "/menu", "/scan", "/library", "/settings", "/staff-report", "/activity", "/stock", "/counts", "/size-check", "/checked-out", "/implant"];
   const showHeader = !noHeaderPages.some(p => p === location || (p !== "/" && location.startsWith(p)));
 
   return (
@@ -84,7 +82,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                   }`}
                 >
                   <Icon className="w-[22px] h-[22px]" strokeWidth={isActive ? 2.2 : 1.6} />
-                  <span className={`text-[10px] leading-tight ${isActive ? "font-bold" : "font-medium"}`}>{item.label}</span>
+                  <span className={`text-[12px] leading-tight ${isActive ? "font-bold" : "font-medium"}`}>{item.label}</span>
                 </button>
               </Link>
             );

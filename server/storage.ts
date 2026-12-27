@@ -8,18 +8,27 @@ import {
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import Database from "better-sqlite3";
 import { eq, desc, like, or, sql } from "drizzle-orm";
-import { createHash } from "crypto";
-
-function hashPin(pin: string): string {
-  return createHash("sha256").update(pin).digest("hex");
-}
+import { existsSync, mkdirSync, readdirSync, unlinkSync } from "fs";
+import { dirname, join } from "path";
+import { allProducts } from "./products";
 
 // Use /data/data.db on Render (persistent disk) or local data.db in dev
-const DB_PATH = process.env.NODE_ENV === "production" ? "/data/data.db" : "data.db";
-const sqlite = new Database(DB_PATH);
+const DB_PATH = process.env.DB_PATH || (process.env.NODE_ENV === "production" ? "/data/data.db" : "data.db");
+export const sqlite = new Database(DB_PATH);
 sqlite.pragma("journal_mode = WAL");
 
 export const db = drizzle(sqlite);
+
+/** One copy per day next to the live database, newest 14 kept. */
+export function backup(label = new Date().toISOString().slice(0, 10)) {
+  const dir = join(dirname(DB_PATH), "backups");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${label}.db`);
+  if (existsSync(file)) return;
+  sqlite.prepare("VACUUM INTO ?").run(file);
+  const daily = readdirSync(dir).filter(f => /^\d{4}-/.test(f)).sort();
+  for (const f of daily.slice(0, -14)) unlinkSync(join(dir, f));
+}
 
 export interface IStorage {
   // Staff
@@ -40,9 +49,6 @@ export interface IStorage {
   getImplantByQr(qrData: string): Implant | undefined;
   getImplantByLot(lotNumber: string): Implant | undefined;
   searchImplants(query: string): Implant[];
-  // Face ID / WebAuthn
-  getStaffWebAuthnCredential(staffId: number): string | null;
-  setStaffWebAuthnCredential(staffId: number, credentialId: string): void;
   createImplant(implant: InsertImplant): Implant;
   updateImplant(id: number, data: Partial<InsertImplant>): Implant | undefined;
   deleteImplant(id: number): void;
@@ -52,18 +58,10 @@ export interface IStorage {
   getActivitiesByImplant(implantId: number): Activity[];
   createActivity(activity: InsertActivity): Activity;
 
-  // Staff PIN
-  setStaffPin(id: number, pin: string): boolean;
-  verifyStaffPin(id: number, pin: string): boolean;
-  resetStaffPin(id: number): boolean;
-
   // Settings
   getSetting(key: string): string | undefined;
   setSetting(key: string, value: string): void;
 
-  // Analytics
-  getMostUsedSizes(limit?: number): { diameter: string; length: string; body: string; line: string; count: number }[];
-  getLowStockItems(threshold: number): { diameter: string; length: string; body: string; line: string; inStockCount: number }[];
 }
 
 export class DatabaseStorage implements IStorage {
@@ -146,17 +144,8 @@ export class DatabaseStorage implements IStorage {
       `);
     }
 
-    // Seed catalog
-    const catCount = (sqlite.prepare("SELECT COUNT(*) as c FROM catalog_items").get() as any).c;
-    if (catCount === 0) {
-      this.seedCatalog();
-    }
-
     // Migration: add last_action_at column to implants
     try { sqlite.exec(`ALTER TABLE implants ADD COLUMN last_action_at TEXT NOT NULL DEFAULT ''`); } catch {}
-
-    // Auto-delete: remove checked-out items older than 48 hours
-    sqlite.exec(`DELETE FROM implants WHERE status = 'out' AND last_action_at != '' AND last_action_at < datetime('now', '-48 hours')`);
 
     // Migration: create webauthn_credentials table
     sqlite.exec(`CREATE TABLE IF NOT EXISTS webauthn_credentials (
@@ -165,177 +154,44 @@ export class DatabaseStorage implements IStorage {
       created_at TEXT DEFAULT (datetime('now'))
     )`);
 
-    // Migration: add or fix MUA items
-    // Always rebuild MUAs to fix any incorrect GH mapping (idempotent)
-    sqlite.exec(`DELETE FROM catalog_items WHERE platform = 'MUA'`);
-    const insert = sqlite.prepare(
-      `INSERT INTO catalog_items (brand, line, body, surface, diameter, length, ref_number, connection, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const muaBatch = sqlite.transaction((items: any[]) => {
-      for (const i of items) insert.run(i.brand, i.line, i.body, i.surface, i.diameter, i.length, i.ref, i.connection, i.platform);
-    });
-    muaBatch(this.buildMuaItems());
+    // Safety copy of the database exactly as it was before the size-chart correction
+    try { backup("before-v3"); } catch (e) { console.error("backup failed", e); }
+
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS usage_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, implant_id INTEGER NOT NULL, outcome TEXT NOT NULL, staff_name TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
+        qr_data TEXT NOT NULL DEFAULT '', product_name TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '', ref_number TEXT NOT NULL DEFAULT '', lot_number TEXT NOT NULL DEFAULT '',
+        expiration_date TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', cost TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL DEFAULT '', original TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS stock_targets (size_key TEXT PRIMARY KEY, target INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS barcode_keeps (implant_id INTEGER PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS count_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, location TEXT NOT NULL, status TEXT NOT NULL, started_by TEXT NOT NULL, started_at TEXT NOT NULL,
+        finished_at TEXT, plan TEXT, approved_at TEXT, approved_by TEXT, result TEXT
+      );
+      CREATE TABLE IF NOT EXISTS count_scans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, box_key TEXT NOT NULL, qr_data TEXT NOT NULL, product TEXT, qty INTEGER NOT NULL DEFAULT 1,
+        staff_name TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, UNIQUE(session_id, box_key)
+      );
+    `);
+    this.syncCatalog();
   }
 
-  private seedCatalog() {
-    const insert = sqlite.prepare(
-      `INSERT INTO catalog_items (brand, line, body, surface, diameter, length, ref_number, connection, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-
-    const batch = sqlite.transaction((items: any[]) => {
-      for (const i of items) {
-        insert.run(i.brand, i.line, i.body, i.surface, i.diameter, i.length, i.ref, i.connection, i.platform);
+  /** The catalog is reference data. Sizes always come from the verified product list, matched by REF. */
+  private syncCatalog() {
+    const find = sqlite.prepare("SELECT id FROM catalog_items WHERE ref_number = ?");
+    const insert = sqlite.prepare("INSERT INTO catalog_items (brand, line, body, surface, diameter, length, ref_number, connection, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    const update = sqlite.prepare("UPDATE catalog_items SET brand = ?, line = ?, body = ?, surface = ?, diameter = ?, length = ?, connection = ?, platform = ? WHERE ref_number = ?");
+    sqlite.transaction(() => {
+      for (const p of allProducts()) {
+        if (p.kind === "part") continue;
+        const connection = p.line === "Helix Short" ? "Helix Short" : "Grand Morse";
+        const platform = p.kind === "mua" ? "MUA" : p.kind === "tibase" ? "Base" : p.line === "Helix Short" ? "HS" : p.line === "GM Narrow" ? "GM Narrow" : "GM";
+        const length = p.kind === "mua" ? "MUA" : p.length;
+        if (find.get(p.ref)) update.run(p.brand, p.line, p.body, p.surface, p.diameter, length, connection, platform, p.ref);
+        else insert.run(p.brand, p.line, p.body, p.surface, p.diameter, length, p.ref, connection, platform);
       }
-    });
-
-    const items: any[] = [];
-    const nd = "Neodent";
-
-    // =============================================
-    // HELIX GM — Acqua surface
-    // =============================================
-    const helixGmDiameters = [
-      { d: "3.5", refs: { "8.0": "140.943", "10.0": "140.944", "11.5": "140.945", "13.0": "140.946", "16.0": "140.947", "18.0": "140.988" } },
-      { d: "3.75", refs: { "8.0": "140.953", "10.0": "140.954", "11.5": "140.955", "13.0": "140.956", "16.0": "140.957", "18.0": "140.990" } },
-      { d: "4.0", refs: { "8.0": "140.976", "10.0": "140.977", "11.5": "140.978", "13.0": "140.979", "16.0": "140.980", "18.0": "140.981" } },
-      { d: "4.3", refs: { "8.0": "140.982", "10.0": "140.983", "11.5": "140.984", "13.0": "140.985", "16.0": "140.986", "18.0": "140.987" } },
-      { d: "5.0", refs: { "8.0": "140.948", "10.0": "140.949", "11.5": "140.950", "13.0": "140.951", "16.0": "140.952", "18.0": "140.989" } },
-      { d: "6.0", refs: { "8.0": "140.1009", "10.0": "140.1010", "11.5": "140.1011", "13.0": "140.1012" } },
-      { d: "7.0", refs: { "8.0": "140.1059", "10.0": "140.1060", "11.5": "140.1061", "13.0": "140.1062" } },
-    ];
-    for (const diam of helixGmDiameters) {
-      for (const [len, ref] of Object.entries(diam.refs)) {
-        items.push({ brand: nd, line: "Grand Morse", body: "Helix", surface: "Acqua", diameter: diam.d, length: len, ref, connection: "Grand Morse", platform: "GM" });
-      }
-    }
-
-    // =============================================
-    // DRIVE GM — Acqua surface
-    // =============================================
-    const driveGmDiameters = [
-      { d: "3.5", refs: { "8.0": "140.958", "10.0": "140.959", "11.5": "140.960", "13.0": "140.961", "16.0": "140.962", "18.0": "140.963" } },
-      { d: "4.3", refs: { "8.0": "140.964", "10.0": "140.965", "11.5": "140.966", "13.0": "140.967", "16.0": "140.968", "18.0": "140.969" } },
-      { d: "5.0", refs: { "8.0": "140.970", "10.0": "140.971", "11.5": "140.972", "13.0": "140.973", "16.0": "140.974", "18.0": "140.975" } },
-    ];
-    for (const diam of driveGmDiameters) {
-      for (const [len, ref] of Object.entries(diam.refs)) {
-        items.push({ brand: nd, line: "Grand Morse", body: "Drive", surface: "Acqua", diameter: diam.d, length: len, ref, connection: "Grand Morse", platform: "GM" });
-      }
-    }
-
-    // =============================================
-    // TITAMAX GM — Acqua surface
-    // =============================================
-    const titamaxGmDiameters = [
-      { d: "3.5", refs: { "7.0": "140.906", "8.0": "140.907", "9.0": "140.908", "11.0": "140.909", "13.0": "140.910", "15.0": "140.911", "17.0": "140.912" } },
-      { d: "3.75", refs: { "7.0": "140.899", "8.0": "140.900", "9.0": "140.901", "11.0": "140.902", "13.0": "140.903", "15.0": "140.904", "17.0": "140.905" } },
-      { d: "4.0", refs: { "7.0": "140.913", "8.0": "140.914", "9.0": "140.915", "11.0": "140.916", "13.0": "140.917", "15.0": "140.918", "17.0": "140.919" } },
-      { d: "5.0", refs: { "7.0": "140.920", "8.0": "140.921", "9.0": "140.922", "11.0": "140.923", "13.0": "140.924" } },
-    ];
-    for (const diam of titamaxGmDiameters) {
-      for (const [len, ref] of Object.entries(diam.refs)) {
-        items.push({ brand: nd, line: "Grand Morse", body: "Titamax", surface: "Acqua", diameter: diam.d, length: len, ref, connection: "Grand Morse", platform: "GM" });
-      }
-    }
-
-    // =============================================
-    // HELIX GM NARROW — Acqua (Ø2.9 only)
-    // =============================================
-    const narrowRefs: Record<string, string> = { "10.0": "140.1063", "12.0": "140.1064", "14.0": "140.1065" };
-    for (const [len, ref] of Object.entries(narrowRefs)) {
-      items.push({ brand: nd, line: "GM Narrow", body: "Helix", surface: "Acqua", diameter: "2.9", length: len, ref, connection: "Grand Morse", platform: "GM Narrow" });
-    }
-
-    // =============================================
-    // HELIX SHORT — Acqua surface
-    // =============================================
-    const helixShortDiameters = [
-      { d: "3.75", refs: { "4.0": "140.1066", "5.5": "140.1067", "7.0": "140.1068", "8.5": "140.1069" } },
-      { d: "4.0", refs: { "4.0": "140.1082", "5.5": "140.1083", "7.0": "140.1084", "8.5": "140.1085" } },
-      { d: "5.0", refs: { "4.0": "140.1070", "5.5": "140.1071", "7.0": "140.1072", "8.5": "140.1073" } },
-      { d: "6.0", refs: { "4.0": "140.1074", "5.5": "140.1075", "7.0": "140.1076", "8.5": "140.1077" } },
-      { d: "7.0", refs: { "4.0": "140.1078", "5.5": "140.1079", "7.0": "140.1080", "8.5": "140.1081" } },
-    ];
-    for (const diam of helixShortDiameters) {
-      for (const [len, ref] of Object.entries(diam.refs)) {
-        items.push({ brand: nd, line: "Helix Short", body: "Helix Short", surface: "Acqua", diameter: diam.d, length: len, ref, connection: "Helix Short", platform: "HS" });
-      }
-    }
-
-    // =============================================
-    // GM MUA — Multi-Unit Abutments (Grand Morse)
-    // body=MUA, surface=angle, diameter=GH, length="MUA"
-    // =============================================
-    const muaItems = this.buildMuaItems();
-    for (const m of muaItems) items.push(m);
-
-    batch(items);
-  }
-
-  private buildMuaItems(): any[] {
-    const nd = "Neodent";
-    const items: any[] = [];
-
-    // Straight 0° MUAs — REF order confirmed by physical box (115.245 = 2.5mm)
-    const straight: Record<string, string> = {
-      "0.8": "115.243",
-      "1.5": "115.244",
-      "2.5": "115.245",
-      "3.5": "115.246",
-      "4.5": "115.247",
-      "5.5": "115.248",
-    };
-    for (const [gh, ref] of Object.entries(straight)) {
-      items.push({ brand: nd, line: "Grand Morse", body: "MUA", surface: "0°", diameter: gh, length: "MUA", ref, connection: "Grand Morse", platform: "MUA" });
-    }
-
-    // Angled 17° MUAs — gingival heights: 1.5, 2.5, 3.5
-    const angled17: Record<string, string> = {
-      "1.5": "115.275",
-      "2.5": "115.276",
-      "3.5": "115.277",
-    };
-    for (const [gh, ref] of Object.entries(angled17)) {
-      items.push({ brand: nd, line: "Grand Morse", body: "MUA", surface: "17°", diameter: gh, length: "MUA", ref, connection: "Grand Morse", platform: "MUA" });
-    }
-
-    // Angled 30° MUAs — gingival heights: 1.5, 2.5, 3.5
-    const angled30: Record<string, string> = {
-      "1.5": "115.278",
-      "2.5": "115.279",
-      "3.5": "115.280",
-    };
-    for (const [gh, ref] of Object.entries(angled30)) {
-      items.push({ brand: nd, line: "Grand Morse", body: "MUA", surface: "30°", diameter: gh, length: "MUA", ref, connection: "Grand Morse", platform: "MUA" });
-    }
-
-    // =============================================
-    // HS MUA — Mini Conical Abutments (Helix Short)
-    // =============================================
-    // Straight 0° HS MUAs
-    const hsStraight: Record<string, string> = {
-      "0.2": "115.291",
-      "1.5": "115.292",
-      "2.5": "115.293",
-      "3.5": "115.294",
-      "4.5": "115.295",
-    };
-    for (const [gh, ref] of Object.entries(hsStraight)) {
-      items.push({ brand: nd, line: "Helix Short", body: "MUA", surface: "0°", diameter: gh, length: "MUA", ref, connection: "Helix Short", platform: "MUA" });
-    }
-
-    // Angled 17° HS MUAs
-    const hsAngled17: Record<string, string> = {
-      "0.6": "115.296",
-      "1.5": "115.297",
-      "2.5": "115.298",
-      "3.5": "115.299",
-    };
-    for (const [gh, ref] of Object.entries(hsAngled17)) {
-      items.push({ brand: nd, line: "Helix Short", body: "MUA", surface: "17°", diameter: gh, length: "MUA", ref, connection: "Helix Short", platform: "MUA" });
-    }
-
-    return items;
+    })();
   }
 
   // Staff
@@ -371,13 +227,6 @@ export class DatabaseStorage implements IStorage {
   getImplantById(id: number): Implant | undefined { return db.select().from(implants).where(eq(implants.id, id)).get(); }
   getImplantByQr(qrData: string): Implant | undefined { return db.select().from(implants).where(eq(implants.qrData, qrData)).get(); }
   getImplantByLot(lotNumber: string): Implant | undefined { return db.select().from(implants).where(eq(implants.lotNumber, lotNumber)).get(); }
-  getStaffWebAuthnCredential(staffId: number): string | null {
-    const row = sqlite.prepare(`SELECT credential_id FROM webauthn_credentials WHERE staff_id = ?`).get(staffId) as any;
-    return row ? row.credential_id : null;
-  }
-  setStaffWebAuthnCredential(staffId: number, credentialId: string): void {
-    sqlite.prepare(`INSERT OR REPLACE INTO webauthn_credentials (staff_id, credential_id) VALUES (?, ?)`).run(staffId, credentialId);
-  }
   searchImplants(query: string): Implant[] {
     const p = `%${query}%`;
     return db.select().from(implants).where(
@@ -398,29 +247,6 @@ export class DatabaseStorage implements IStorage {
   getActivitiesByImplant(implantId: number): Activity[] { return db.select().from(activityLog).where(eq(activityLog.implantId, implantId)).orderBy(desc(activityLog.id)).all(); }
   createActivity(activity: InsertActivity): Activity { return db.insert(activityLog).values(activity).returning().get(); }
 
-  // Staff PIN
-  setStaffPin(id: number, pin: string): boolean {
-    const staff = this.getStaffById(id);
-    if (!staff) return false;
-    const hashed = hashPin(pin);
-    db.update(staffMembers).set({ pin: hashed }).where(eq(staffMembers.id, id)).run();
-    return true;
-  }
-
-  verifyStaffPin(id: number, pin: string): boolean {
-    const staff = this.getStaffById(id);
-    if (!staff) return false;
-    if (staff.pin === "") return false; // no pin set
-    return staff.pin === hashPin(pin);
-  }
-
-  resetStaffPin(id: number): boolean {
-    const staff = this.getStaffById(id);
-    if (!staff) return false;
-    db.update(staffMembers).set({ pin: "" }).where(eq(staffMembers.id, id)).run();
-    return true;
-  }
-
   // Settings
   getSetting(key: string): string | undefined {
     const row = db.select().from(appSettings).where(eq(appSettings.key, key)).get();
@@ -433,20 +259,6 @@ export class DatabaseStorage implements IStorage {
     } else {
       db.insert(appSettings).values({ key, value }).run();
     }
-  }
-
-  // Analytics: most checked-out implant sizes
-  getMostUsedSizes(limit = 10): { diameter: string; length: string; body: string; line: string; count: number }[] {
-    const rows = sqlite.prepare(`
-      SELECT i.diameter, i.length, i.product_name as body, i.brand as line, COUNT(*) as cnt
-      FROM activity_log a
-      JOIN implants i ON a.implant_id = i.id
-      WHERE a.action = 'checked_out' AND i.diameter != '' AND i.length != ''
-      GROUP BY i.diameter, i.length
-      ORDER BY cnt DESC
-      LIMIT ?
-    `).all(limit) as any[];
-    return rows.map(r => ({ diameter: r.diameter, length: r.length, body: r.body || "", line: r.line || "", count: r.cnt }));
   }
 
   // Analytics: staff activity summary
@@ -480,18 +292,6 @@ export class DatabaseStorage implements IStorage {
     `).all(staffName, limit) as any[];
   }
 
-  // Analytics: low stock items (in-stock count by size)
-  getLowStockItems(threshold: number): { diameter: string; length: string; body: string; line: string; inStockCount: number }[] {
-    const rows = sqlite.prepare(`
-      SELECT diameter, length, product_name as body, brand as line, COUNT(*) as cnt
-      FROM implants
-      WHERE status = 'in' AND diameter != '' AND length != ''
-      GROUP BY diameter, length
-      HAVING cnt <= ?
-      ORDER BY cnt ASC
-    `).all(threshold) as any[];
-    return rows.map(r => ({ diameter: r.diameter, length: r.length, body: r.body || "", line: r.line || "", inStockCount: r.cnt }));
-  }
 }
 
 export const storage = new DatabaseStorage();
